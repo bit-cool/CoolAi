@@ -1,0 +1,307 @@
+version: '3.8'
+
+services:
+  # PostgreSQL 数据库
+  postgres:
+    image: postgres:15-alpine
+    container_name: coolai_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: coolai_db
+      POSTGRES_USER: coolai_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-coolai_secure_password_2026}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data/pgdata
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coolai_user -d coolai_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - coolai_network
+
+  # Redis 缓存
+  redis:
+    image: redis:7-alpine
+    container_name: coolai_redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD:-coolai_redis_password_2026}
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - coolai_network
+
+  # MinIO 对象存储
+  minio:
+    image: minio/minio:latest
+    container_name: coolai_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - coolai_network
+
+  # Prometheus 监控
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: coolai_prometheus
+    restart: unless-stopped
+    volumes:
+      - ./infrastructure/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--storage.tsdb.retention.time=15d'
+    networks:
+      - coolai_network
+
+  # Grafana 仪表板
+  grafana:
+    image: grafana/grafana:latest
+    container_name: coolai_grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin123}
+      GF_USERS_ALLOW_SIGN_UP: false
+    volumes:
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - coolai_network
+
+  # 用户服务
+  user-service:
+    build:
+      context: ./services/user-service
+      dockerfile: Dockerfile
+    container_name: coolai_user_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://coolai_user:${DB_PASSWORD:-coolai_secure_password_2026}@postgres:5432/coolai_db
+      REDIS_URL: redis://:${REDIS_PASSWORD:-coolai_redis_password_2026}@redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-your_production_jwt_secret_key_here_min_32_chars}
+      ENV: production
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - coolai_network
+
+  # 内容服务
+  content-service:
+    build:
+      context: ./services/content-service
+      dockerfile: Dockerfile
+    container_name: coolai_content_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://coolai_user:${DB_PASSWORD:-coolai_secure_password_2026}@postgres:5432/coolai_db
+      REDIS_URL: redis://:${REDIS_PASSWORD:-coolai_redis_password_2026}@redis:6379/0
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      ENV: production
+    ports:
+      - "8001:8001"
+    depends_on:
+      - postgres
+      - redis
+      - minio
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - coolai_network
+
+  # 支付服务
+  payment-service:
+    build:
+      context: ./services/payment-service
+      dockerfile: Dockerfile
+    container_name: coolai_payment_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://coolai_user:${DB_PASSWORD:-coolai_secure_password_2026}@postgres:5432/coolai_db
+      REDIS_URL: redis://:${REDIS_PASSWORD:-coolai_redis_password_2026}@redis:6379/0
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY}
+      WECHATPAY_MCH_ID: ${WECHATPAY_MCH_ID}
+      WECHATPAY_API_KEY: ${WECHATPAY_API_KEY}
+      ALIPAY_APP_ID: ${ALIPAY_APP_ID}
+      ALIPAY_PRIVATE_KEY: ${ALIPAY_PRIVATE_KEY}
+      ENV: production
+    ports:
+      - "8002:8002"
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - coolai_network
+
+  # 社交服务
+  social-service:
+    build:
+      context: ./services/social-service
+      dockerfile: Dockerfile
+    container_name: coolai_social_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://coolai_user:${DB_PASSWORD:-coolai_secure_password_2026}@postgres:5432/coolai_db
+      REDIS_URL: redis://:${REDIS_PASSWORD:-coolai_redis_password_2026}@redis:6379/0
+      ENV: production
+    ports:
+      - "8003:8003"
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - coolai_network
+
+  # 媒体服务
+  media-service:
+    build:
+      context: ./services/media-service
+      dockerfile: Dockerfile
+    container_name: coolai_media_service
+    restart: unless-stopped
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      ENV: production
+    ports:
+      - "8004:8004"
+    depends_on:
+      - minio
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - coolai_network
+
+  # 通知服务
+  notification-service:
+    build:
+      context: ./services/notification-service
+      dockerfile: Dockerfile
+    container_name: coolai_notification_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://coolai_user:${DB_PASSWORD:-coolai_secure_password_2026}@postgres:5432/coolai_db
+      REDIS_URL: redis://:${REDIS_PASSWORD:-coolai_redis_password_2026}@redis:6379/0
+      SMTP_HOST: ${SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER}
+      SMTP_PASS: ${SMTP_PASS}
+      ENV: production
+    ports:
+      - "8005:8005"
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8005/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - coolai_network
+
+  # 分析服务
+  analytics-service:
+    build:
+      context: ./services/analytics-service
+      dockerfile: Dockerfile
+    container_name: coolai_analytics_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://coolai_user:${DB_PASSWORD:-coolai_secure_password_2026}@postgres:5432/coolai_db
+      REDIS_URL: redis://:${REDIS_PASSWORD:-coolai_redis_password_2026}@redis:6379/0
+      ENV: production
+    ports:
+      - "8006:8006"
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8006/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - coolai_network
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  minio_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+
+networks:
+  coolai_network:
+    driver: bridge

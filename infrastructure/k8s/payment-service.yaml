@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-service
+  namespace: coolai
+  labels:
+    app: payment-service
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: payment-service
+  template:
+    metadata:
+      labels:
+        app: payment-service
+    spec:
+      containers:
+      - name: payment-service
+        image: coolai/payment-service:latest
+        ports:
+        - containerPort: 8002
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: db-config
+              key: url
+        - name: STRIPE_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: payment-config
+              key: stripe-secret-key
+        - name: ALIPAY_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: payment-config
+              key: alipay-app-id
+        - name: WECHATPAY_MCH_ID
+          valueFrom:
+            secretKeyRef:
+              name: payment-config
+              key: wechatpay-mch-id
+        resources:
+          requests:
+            cpu: "200m"
+            memory: "256Mi"
+          limits:
+            cpu: "1000m"
+            memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-service
+  namespace: coolai
+spec:
+  selector:
+    app: payment-service
+  ports:
+  - port: 80
+    targetPort: 8002
